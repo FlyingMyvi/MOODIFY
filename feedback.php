@@ -8,6 +8,8 @@ header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
 header('Pragma: no-cache');
 header('X-Content-Type-Options: nosniff');
 
+require __DIR__ . '/config.php';
+
 function respond(int $status, array $payload): never
 {
     http_response_code($status);
@@ -88,75 +90,41 @@ if ($errors !== []) {
 
 $reference = 'MOOD-' . strtoupper(bin2hex(random_bytes(3)));
 $submittedAt = date('c');
+$submittedAtDb = date('Y-m-d H:i:s');
 
-$record = [
-    'reference' => $reference,
-    'name' => $name,
-    'gender' => $gender,
-    'email' => $email,
-    'type' => $type,
-    'message' => $message,
-    'submitted_at' => $submittedAt,
-];
+try {
+    $link = db_connect();
 
-$dataDir = dirname(__DIR__) . DIRECTORY_SEPARATOR . 'feedback-data';
-$dataFile = $dataDir . DIRECTORY_SEPARATOR . 'feedback.json';
-
-if (!is_dir($dataDir) && !mkdir($dataDir, 0775, true) && !is_dir($dataDir)) {
-    respond(500, ['ok' => false, 'error' => 'Feedback storage is unavailable.']);
-}
-
-$htaccess = $dataDir . DIRECTORY_SEPARATOR . '.htaccess';
-if (!file_exists($htaccess)) {
-    @file_put_contents(
-        $htaccess,
-        "<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n" .
-        "<IfModule !mod_authz_core.c>\n    Order allow,deny\n    Deny from all\n</IfModule>\n"
+    $stmt = mysqli_prepare(
+        $link,
+        'INSERT INTO feedback (reference, name, gender, email, type, message, submitted_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)'
     );
-}
-
-$handle = @fopen($dataFile, 'c+');
-if ($handle === false) {
-    respond(500, ['ok' => false, 'error' => 'Feedback storage is not writable.']);
-}
-
-if (!flock($handle, LOCK_EX)) {
-    fclose($handle);
-    respond(500, ['ok' => false, 'error' => 'Feedback storage is busy. Please try again.']);
-}
-
-$existing = [];
-$contents = stream_get_contents($handle);
-if (is_string($contents) && trim($contents) !== '') {
-    $decoded = json_decode($contents, true);
-    if (is_array($decoded)) {
-        $existing = $decoded;
-    }
-}
-
-$existing[] = $record;
-$json = json_encode($existing, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-
-if ($json === false) {
-    flock($handle, LOCK_UN);
-    fclose($handle);
-    respond(500, ['ok' => false, 'error' => 'Could not prepare the feedback record.']);
-}
-
-rewind($handle);
-ftruncate($handle, 0);
-$written = fwrite($handle, $json);
-fflush($handle);
-flock($handle, LOCK_UN);
-fclose($handle);
-
-if ($written === false) {
-    respond(500, ['ok' => false, 'error' => 'Could not save your feedback.']);
+    mysqli_stmt_bind_param(
+        $stmt,
+        'sssssss',
+        $reference,
+        $name,
+        $gender,
+        $email,
+        $type,
+        $message,
+        $submittedAtDb
+    );
+    mysqli_stmt_execute($stmt);
+    mysqli_stmt_close($stmt);
+    mysqli_close($link);
+} catch (Throwable $error) {
+    error_log('MOODIFY feedback database error: ' . $error->getMessage());
+    respond(500, [
+        'ok' => false,
+        'error' => 'Feedback storage is temporarily unavailable. Please try again.',
+    ]);
 }
 
 respond(200, [
     'ok' => true,
     'reference' => $reference,
     'submittedAt' => $submittedAt,
-    'storage' => 'Server',
+    'storage' => 'MySQL',
 ]);

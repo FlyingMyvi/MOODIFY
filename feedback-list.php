@@ -3,20 +3,11 @@ declare(strict_types=1);
 
 date_default_timezone_set('Asia/Kuala_Lumpur');
 
+require __DIR__ . '/config.php';
+
 function h(string $value): string
 {
     return htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
-}
-
-function load_local_feedback(): array
-{
-    $path = dirname(__DIR__) . DIRECTORY_SEPARATOR . 'feedback-data' . DIRECTORY_SEPARATOR . 'feedback.json';
-    if (!is_file($path)) {
-        return [];
-    }
-
-    $data = json_decode((string) file_get_contents($path), true);
-    return is_array($data) ? $data : [];
 }
 
 $adminKey = getenv('FEEDBACK_ADMIN_KEY') ?: '';
@@ -65,13 +56,18 @@ if ($adminKey !== '' && !hash_equals($adminKey, $providedKey)) {
     exit;
 }
 
-$records = load_local_feedback();
+$records = [];
+$dbError = '';
 
-usort($records, function (array $a, array $b): int {
-    $aTime = strtotime((string) ($a['submitted_at'] ?? '')) ?: 0;
-    $bTime = strtotime((string) ($b['submitted_at'] ?? '')) ?: 0;
-    return $bTime <=> $aTime;
-});
+try {
+    $link = db_connect();
+    $result = mysqli_query($link, 'SELECT * FROM feedback ORDER BY submitted_at DESC');
+    $records = mysqli_fetch_all($result, MYSQLI_ASSOC);
+    mysqli_free_result($result);
+    mysqli_close($link);
+} catch (Throwable $error) {
+    $dbError = 'Could not load feedback from MySQL. Check config.php and database.sql.';
+}
 
 $refreshUrl = 'feedback-list.php' . ($adminKey !== '' ? '?key=' . rawurlencode($providedKey) : '');
 ?>
@@ -195,7 +191,9 @@ $refreshUrl = 'feedback-list.php' . ($adminKey !== '' ? '?key=' . rawurlencode($
         </div>
     </header>
 
-    <?php if ($records === []): ?>
+    <?php if ($dbError !== ''): ?>
+        <div class="empty"><?= h($dbError) ?></div>
+    <?php elseif ($records === []): ?>
         <div class="empty">No feedback has been submitted yet.</div>
     <?php else: ?>
         <div class="table-wrap">
